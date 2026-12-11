@@ -1,0 +1,68 @@
+name: Build offline Home Assistant Velbus image
+
+on:
+  push:
+    branches:
+      - codex/homeassistant-velbus-image
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build linux/${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE: local/homeassistant-velbus:2026.12.2
+      ARCHIVE: homeassistant-velbus-2026.12.2-${{ matrix.arch }}.tar.gz
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build --platform linux/${{ matrix.arch }} --tag "$IMAGE" .
+
+      - name: Export image and verify offline import
+        run: |
+          docker save "$IMAGE" | gzip -1 > "$ARCHIVE"
+          sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+          docker image rm "$IMAGE"
+          docker load --input "$ARCHIVE"
+          docker run --rm --network none --entrypoint python "$IMAGE" -c '
+          from importlib.metadata import version
+          from velbusaio.messages.temp_sensor_settings_request import TempSensorSettingsRequest
+          from velbusaio.raw_message import RawMessage
+
+          request = TempSensorSettingsRequest(0x10)
+          payload = request.data_to_binary()
+          frame = RawMessage(request.priority, request.address, request.rtr, payload).to_bytes()
+          assert version("velbus-aio") == "2026.11.4"
+          assert payload.hex(" ") == "e7 00", payload
+          assert frame.hex(" ") == "0f fb 10 02 e7 00 fd 04", frame
+          print("velbus-aio 2026.11.4:", payload.hex(" "), frame.hex(" "))
+          '
+
+      - name: Upload offline image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: homeassistant-velbus-2026.12.2-${{ matrix.arch }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
