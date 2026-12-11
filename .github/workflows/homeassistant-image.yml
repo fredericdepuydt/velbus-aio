@@ -1,4 +1,4 @@
-name: Build offline Home Assistant Velbus image
+name: Publish Home Assistant Velbus image
 
 on:
   push:
@@ -7,10 +7,18 @@ on:
 
 permissions:
   contents: read
+  packages: write
+
+concurrency:
+  group: publish-homeassistant-velbus-2026.12.2
 
 defaults:
   run:
     shell: bash
+
+env:
+  IMAGE: ghcr.io/fredericdepuydt/homeassistant-velbus
+  VERSION: 2026.12.2
 
 jobs:
   build:
@@ -26,23 +34,18 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     env:
-      IMAGE: local/homeassistant-velbus:2026.12.2
-      ARCHIVE: homeassistant-velbus-2026.12.2-${{ matrix.arch }}.tar.gz
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Build image
-        run: docker build --platform linux/${{ matrix.arch }} --tag "$IMAGE" .
+        run: docker build --platform "linux/$ARCH" --tag "$IMAGE:$VERSION-$ARCH" .
 
-      - name: Export image and verify offline import
+      - name: Verify the installed library without network
         run: |
-          docker save "$IMAGE" | gzip -1 > "$ARCHIVE"
-          sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
-          docker image rm "$IMAGE"
-          docker load --input "$ARCHIVE"
-          docker run --rm --network none --entrypoint python "$IMAGE" -c '
+          docker run --rm --network none --entrypoint python "$IMAGE:$VERSION-$ARCH" -c '
           from importlib.metadata import version
           from velbusaio.messages.temp_sensor_settings_request import TempSensorSettingsRequest
           from velbusaio.raw_message import RawMessage
@@ -56,13 +59,25 @@ jobs:
           print("velbus-aio 2026.11.4:", payload.hex(" "), frame.hex(" "))
           '
 
-      - name: Upload offline image
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: homeassistant-velbus-2026.12.2-${{ matrix.arch }}
-          path: |
-            ${{ env.ARCHIVE }}
-            ${{ env.ARCHIVE }}.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
+      - name: Push image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION-$ARCH"
+
+  publish:
+    name: Publish multi-platform tag
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Publish and check the image index
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+          docker buildx imagetools inspect --raw "$IMAGE:$VERSION" | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]
+          '

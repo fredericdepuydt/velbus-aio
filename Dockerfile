@@ -1,6 +1,7 @@
 FROM homeassistant/home-assistant:2026.12.2
 LABEL maintainer="Frederic Depuydt <frederic.depuydt@outlook.com>"
 LABEL release-date="2026-12-11"
+LABEL org.opencontainers.image.source="https://github.com/fredericdepuydt/velbus-aio"
 
 # Home Assistant 2026.12.2 pins velbus-aio 2026.11.4. Its VMBELO
 # thermostat settings request sends E7, but the panel requires E7 00.
